@@ -1,0 +1,64 @@
+"""Cloudflare Turnstile solver client using https://api.xez.my.id."""
+from __future__ import annotations
+
+import requests
+
+TURNSTILE_ENDPOINT = "https://api.xez.my.id/api/cf/turnstile"
+
+
+def build_turnstile_payload(
+    url: str,
+    sitekey: str | None = None,
+    timeout: int = 10000,
+    proxy: dict | None = None,
+) -> dict:
+    if not url or not url.startswith(("http://", "https://")):
+        raise ValueError(f"Invalid target URL: {url!r}")
+    payload: dict = {"url": url, "timeout": max(5000, min(int(timeout), 13000))}
+    if sitekey:
+        payload["sitekey"] = sitekey
+    if proxy:
+        payload["proxy"] = proxy
+    return payload
+
+
+def solve_turnstile(
+    url: str,
+    sitekey: str | None = None,
+    timeout: int = 10000,
+    proxy: dict | None = None,
+) -> str:
+    """Solve Cloudflare Turnstile via xez.my.id and return the cf-turnstile-response token."""
+    payload = build_turnstile_payload(url=url, sitekey=sitekey, timeout=timeout, proxy=proxy)
+    resp = requests.post(TURNSTILE_ENDPOINT, json=payload, timeout=30)
+    resp.raise_for_status()
+    data = resp.json()
+    token = data.get("token")
+    if data.get("status") != "success" or not token:
+        raise RuntimeError(f"xez.my.id turnstile solver failed: {data}")
+    return str(token)
+
+
+def inject_turnstile_token(page, token: str) -> bool:
+    """Inject a solved cf-turnstile-response token into the active page."""
+    return bool(
+        page.evaluate(
+            """(token) => {
+                let injected = false;
+                for (const sel of ['input[name="cf-turnstile-response"]', 'textarea[name="cf-turnstile-response"]']) {
+                    document.querySelectorAll(sel).forEach((el) => {
+                        el.value = token;
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                        el.dispatchEvent(new Event('change', { bubbles: true }));
+                        injected = true;
+                    });
+                }
+                if (typeof window.__clerkTurnstileCallback === 'function') {
+                    window.__clerkTurnstileCallback(token);
+                    injected = true;
+                }
+                return injected;
+            }""",
+            token,
+        )
+    )
