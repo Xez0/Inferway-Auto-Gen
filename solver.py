@@ -1,9 +1,40 @@
 """Cloudflare Turnstile solver client using https://api.xez.my.id."""
 from __future__ import annotations
 
+from urllib.parse import urlparse
+
 import requests
 
 TURNSTILE_ENDPOINT = "https://api.xez.my.id/api/cf/turnstile"
+
+
+def parse_proxy(raw: str) -> tuple[dict, dict]:
+    """Parse `http://user:pass@host:port` or `host:port[:user:pass]` into (playwright_proxy, xez_proxy)."""
+    s = raw.strip()
+    if "://" in s:
+        u = urlparse(s)
+        if not u.hostname or not u.port:
+            raise ValueError(f"Invalid proxy URL: {raw!r}")
+        pw = {"server": f"{u.scheme}://{u.hostname}:{u.port}"}
+        xez: dict = {"host": u.hostname, "port": u.port}
+        if u.username:
+            pw["username"] = u.username
+            xez["username"] = u.username
+        if u.password is not None:
+            pw["password"] = u.password
+            xez["password"] = u.password
+        return pw, xez
+
+    parts = s.split(":")
+    if len(parts) not in (2, 4) or not parts[1].isdigit():
+        raise ValueError(f"Invalid proxy format: {raw!r}")
+    host, port = parts[0], int(parts[1])
+    pw = {"server": f"http://{host}:{port}"}
+    xez = {"host": host, "port": port}
+    if len(parts) == 4:
+        pw["username"], pw["password"] = parts[2], parts[3]
+        xez["username"], xez["password"] = parts[2], parts[3]
+    return pw, xez
 
 
 def build_turnstile_payload(
@@ -53,10 +84,13 @@ def inject_turnstile_token(page, token: str) -> bool:
                         injected = true;
                     });
                 }
-                if (typeof window.__clerkTurnstileCallback === 'function') {
-                    window.__clerkTurnstileCallback(token);
-                    injected = true;
-                }
+                document.querySelectorAll('[data-sitekey][data-callback], .cf-turnstile[data-callback]').forEach((el) => {
+                    const cb = el.getAttribute('data-callback');
+                    if (cb && typeof window[cb] === 'function') {
+                        window[cb](token);
+                        injected = true;
+                    }
+                });
                 return injected;
             }""",
             token,

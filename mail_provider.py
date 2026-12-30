@@ -26,9 +26,10 @@ def get_email(provided_email: str | None = None) -> str:
 
 
 def wait_for_otp(email: str) -> str:
-    """Return the 6-digit verification code sent to `email`."""
-    raw = input(f"Enter 6-digit OTP sent to {email}: ").strip()
-    match = re.search(r"\b(\d{6})\b", raw)
-    if not match:
-        raise ValueError(f"Expected a 6-digit OTP code, got: {raw!r}")
-    return match.group(1)
+    """Return the 6-digit verification code sent to `email`, re-prompting on typos."""
+    while True:
+        raw = input(f"Enter 6-digit OTP sent to {email}: ").strip()
+        match = re.search(r"\b(\d{6})\b", raw)
+        if match:
+            return match.group(1)
+        print("[mail] Invalid OTP. Please enter a 6-digit code.")

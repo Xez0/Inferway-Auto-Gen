@@ -34,9 +34,17 @@ def _dismiss_cookies(page) -> None:
 
 
 def _solve_and_inject_turnstile(page, proxy: dict | None = None) -> bool:
-    """Solve Turnstile via xez.my.id and inject token; return True if token was injected."""
+    """Solve Turnstile via xez.my.id only when a widget/challenge is actually mounted."""
     try:
-        token = solve_turnstile(page.url or SIGNUP_URL, sitekey=TURNSTILE_SITEKEY, proxy=proxy)
+        has_widget = page.evaluate(
+            """() => Boolean(
+                document.querySelector('iframe[src*="challenges.cloudflare.com"], input[name="cf-turnstile-response"]')
+                || location.href.includes('protect-check')
+            )"""
+        )
+        if not has_widget:
+            return False
+        token = solve_turnstile(page.url or SIGNUP_URL, proxy=proxy)
         return inject_turnstile_token(page, token)
     except Exception as exc:
         print(f"[!] xez.my.id solver warning: {exc}", flush=True)
@@ -53,6 +61,14 @@ def _click_turnstile_if_present(page) -> bool:
             }
             const el = document.querySelector('#clerk-captcha, #clerk-protect-check');
             if (!el) return null;
+            const w = el.querySelector('div');
+            if (w && w.style.maxHeight === '0px') {
+                el.style.position = 'relative';
+                el.style.width = '300px';
+                el.style.height = '70px';
+                w.style.maxHeight = 'none';
+                w.style.overflow = 'visible';
+            }
             const r = el.getBoundingClientRect();
             return r.width > 0 ? { x: r.x, y: r.y } : null;
         }""")
@@ -82,9 +98,7 @@ def _submit_email(page, email: str, proxy: dict | None = None) -> dict:
         for tick in range(44):
             if "resp" in cap:
                 break
-            if tick == 2:
-                _solve_and_inject_turnstile(page, proxy=proxy)
-            elif tick in (8, 16, 24, 32):
+            if tick in (4, 10, 18, 28):
                 _click_turnstile_if_present(page)
             page.wait_for_timeout(500)
 
@@ -218,22 +232,33 @@ def signup_inferway(
     field = page.wait_for_selector(otp_selector, state="visible", timeout=20_000)
     code = otp_getter(email)
 
-    with page.expect_response(
-        lambda r: "attempt_verification" in r.url and r.request.method == "POST",
-        timeout=25_000,
-    ) as info:
-        field.click()
-        page.keyboard.type(code, delay=40)
-        page.wait_for_timeout(1200)
-        if "verify-email-address" in page.url:
-            for label in ("Verify", "Continue", "Submit"):
-                try:
-                    page.click(f"button:has-text('{label}')", timeout=1000)
-                    break
-                except Exception:
-                    continue
+    try:
+        with page.expect_response(
+            lambda r: "attempt_verification" in r.url and r.request.method == "POST",
+            timeout=25_000,
+        ) as info:
+            field.click()
+            page.keyboard.type(code, delay=40)
+            page.wait_for_timeout(1200)
+            if "verify-email-address" in page.url:
+                for label in ("Verify", "Continue", "Submit"):
+                    try:
+                        page.click(f"button:has-text('{label}')", timeout=1000)
+                        break
+                    except Exception:
+                        continue
+        payload = info.value.json() or {}
+    except Exception as exc:
+        out["status"] = "otp_failed"
+        out["error"] = str(exc)
+        return out
 
-    verified = (info.value.json() or {}).get("response") or {}
+    errs = payload.get("errors")
+    verified = payload.get("response") or {}
+    if isinstance(errs, list) and errs and verified.get("status") != "complete":
+        out["status"] = "otp_failed"
+        out["error"] = errs[0].get("message") or errs[0].get("code") or "OTP verification failed"
+        return out
     if verified.get("status") != "complete":
         pw = page.query_selector("input[type='password']")
         if pw and pw.is_visible():

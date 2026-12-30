@@ -22,10 +22,10 @@ Interactive (prompts for email & OTP):
 python main.py
 ```
 
-With an explicit Outlook email:
+With an explicit Outlook email (and optional proxy):
 
 ```bash
-python main.py --email yourname+test01@outlook.com
+python main.py --email yourname+test01@outlook.com --proxy http://user:pass@host:port
 ```
 
 Generated accounts and keys are saved locally to `output/accounts.json` and `output/api_keys.txt` (both gitignored).
